@@ -112,6 +112,22 @@ def energy_average_db(levels_db: Iterable[float]) -> Optional[float]:
     return max_val + 10.0 * math.log10(mean_lin)
 
 
+def duty_cycle_energy_average_db(
+    active_levels_db: Iterable[float], total_blocks: int
+) -> Optional[float]:
+    """按 IEC 61672-1 完整时间窗占空比计算等效连续声级 Leq（静音块按 0 线性声能计入分母）。"""
+    vals = [float(x) for x in active_levels_db]
+    if not vals:
+        return None
+    denom = max(len(vals), int(total_blocks))
+    arr = np.asarray(vals, dtype=np.float64)
+    max_val = float(np.max(arr))
+    sum_lin = float(np.sum(np.power(10.0, (arr - max_val) / 10.0)))
+    if sum_lin <= 0:
+        return None
+    return max_val + 10.0 * math.log10(sum_lin / float(denom))
+
+
 def combine_energy_db(leq_a: Optional[float], dur_a: float, leq_b: Optional[float], dur_b: float) -> Optional[float]:
     """按时长加权合并两段声压级的能量等效平均值 Leq。"""
     total = dur_a + dur_b

@@ -29,8 +29,9 @@ TP35_PRO_PRESETS: Dict[str, Optional[float]] = {
 KASIER_SENS_DB_PER_V = 121.0
 KASIER_IMPEDANCE_OHM = 16.0
 
-# ISO 11904-2 / ITU-T H.870 入耳式耳塞 711 耦合腔 DRP 灵敏度转扩散场/自由场等效修正 (dB)
-DEFAULT_IEM_DF_COMP_DB = -6.0
+# ISO 11904-2 / ITU-T H.870 入耳式耳塞 711 耦合腔 DRP 灵敏度转自由/扩散场等效 (-6.0 dB)
+# 叠加日常硅胶耳套在真人耳道内的等效腔体容积与组织顺性相比刚性金属耦合腔修正 (-2.5 dB)
+DEFAULT_IEM_DF_COMP_DB = -8.5
 
 
 def db_per_mw_to_db_per_v(db_per_mw: float, impedance_ohm: float) -> float:
@@ -59,7 +60,7 @@ class AppConfig:
     tp35_hid_enabled: bool = True
     tp35_auto_gain: bool = True
     exclusive_mode_detect: bool = True
-    exclusive_ref_dbfs_a: float = -13.5
+    exclusive_ref_dbfs_a: float = -16.5
     auto_start: bool = True
     close_to_tray: bool = True
     cloud_sync_enabled: bool = False

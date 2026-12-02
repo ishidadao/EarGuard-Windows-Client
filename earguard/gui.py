@@ -63,16 +63,154 @@ def _format_duration(seconds: int) -> str:
     return f"{m} 分 {s:02d} 秒"
 
 
+class CalibrationWizardDialog(tk.Toplevel):
+    """无仪器双耳听感锚点校准助手（纯被动对比，绝不主动播放测试音）。"""
+
+    _ANCHORS = [
+        ("耳边极轻悄悄话 / 图书馆翻书声", 40.0),
+        ("距耳 5cm 轻搓拇指与食指指腹沙沙声", 45.0),
+        ("安静房间轻柔交谈 / 轻声背景伴奏", 52.0),
+        ("1 米距离正常平静说话音量", 60.0),
+    ]
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        get_snapshot,
+        current_offset_db: float,
+        on_apply_offset,
+    ) -> None:
+        super().__init__(parent)
+        self.title("无仪器听感锚点校准助手")
+        self.resizable(False, False)
+        self.transient(parent)
+        self.grab_set()
+        self._get_snapshot = get_snapshot
+        self._current_offset_db = float(current_offset_db)
+        self._on_apply_offset = on_apply_offset
+        self._closed = False
+
+        frame = ttk.Frame(self, padding=16)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(
+            frame,
+            text="手头没有分贝计/人工耳耦合腔时，可用「单耳开放对比法」快速校准耳套密封与个体差异：",
+            font=(FONT_UI, 9, "bold"),
+        ).pack(anchor="w")
+        ttk.Label(
+            frame,
+            text=(
+                "1. 请只戴一只耳机播放一段平稳的人声或音乐，另一只耳朵保持开放听取环境参考声；\n"
+                "2. 将播放音量调到与下方某一项日常参考声响度大致相当；\n"
+                "3. 点击对应按钮，自动反推并填入您的专属「校准微调偏移 (dB)」（安全只读，不发任何测试音）。"
+            ),
+            font=(FONT_UI, 8),
+        ).pack(anchor="w", pady=(6, 10))
+
+        self._live_var = tk.StringVar(value="当前实时读数: 等待播放声音...")
+        live_lbl = ttk.Label(
+            frame,
+            textvariable=self._live_var,
+            font=(FONT_UI, 10, "bold"),
+            foreground="#0284c7",
+        )
+        live_lbl.pack(anchor="w", pady=(0, 10))
+
+        for desc, target_db in self._ANCHORS:
+            row = ttk.Frame(frame)
+            row.pack(fill="x", pady=3)
+            ttk.Label(
+                row,
+                text=f"• {desc}  (参考 ≈ {target_db:.0f} dB(A))",
+                font=(FONT_UI, 9),
+            ).pack(side="left")
+            ttk.Button(
+                row,
+                text=f"按 {target_db:.0f} dB 对齐",
+                command=lambda t=target_db: self._align_to(t),
+                width=14,
+            ).pack(side="right", padx=(12, 0))
+
+        bottom = ttk.Frame(frame)
+        bottom.pack(fill="x", pady=(12, 0))
+        ttk.Button(
+            bottom,
+            text="重置偏移为 0.0 dB",
+            command=self._reset_zero,
+        ).pack(side="left")
+        ttk.Button(bottom, text="关闭", command=self._close).pack(side="right")
+
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self._poll_live()
+
+    def _measured_spl(self) -> Optional[float]:
+        if self._get_snapshot is None:
+            return None
+        snap: MonitorSnapshot = self._get_snapshot()
+        if snap.is_silent or snap.current_spl_dba is None:
+            return None
+        return float(snap.current_spl_dba)
+
+    def _poll_live(self) -> None:
+        if self._closed:
+            return
+        spl = self._measured_spl()
+        if spl is None:
+            self._live_var.set("当前实时读数: 静音（请先播放一段音乐或人声）")
+        else:
+            self._live_var.set(
+                f"当前实时读数: {spl:.1f} dB(A)  （当前偏移: {self._current_offset_db:+.1f} dB）"
+            )
+        self.after(200, self._poll_live)
+
+    def _align_to(self, target_db: float) -> None:
+        spl = self._measured_spl()
+        if spl is None:
+            messagebox.showwarning(
+                "尚未检测到播放声音",
+                "当前处于静音状态，请先用播放器放一段平稳声音，再点击对齐按钮。",
+                parent=self,
+            )
+            return
+        # spl_now 已经包含旧的 _current_offset_db，因此新偏移 = 旧偏移 + (目标值 - 当前显示值)
+        new_offset = max(-30.0, min(30.0, self._current_offset_db + (target_db - spl)))
+        self._on_apply_offset(new_offset)
+        messagebox.showinfo(
+            "听感校准已填入",
+            f"已将实时读数 {spl:.1f} dB(A) 对齐至参考锚点 {target_db:.0f} dB(A)：\n"
+            f"校准微调偏移已自动设为 {new_offset:+.2f} dB。\n\n"
+            "点击设置窗口的「保存设置」即可生效。",
+            parent=self,
+        )
+        self._close()
+
+    def _reset_zero(self) -> None:
+        self._on_apply_offset(0.0)
+        self._close()
+
+    def _close(self) -> None:
+        self._closed = True
+        self.destroy()
+
+
 class SettingsDialog(tk.Toplevel):
     """耳机/耳放参数与预警阈值设置弹窗。"""
 
-    def __init__(self, parent: tk.Misc, cfg: AppConfig, on_save) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        cfg: AppConfig,
+        on_save,
+        get_snapshot=None,
+    ) -> None:
         super().__init__(parent)
         self.title("EarGuard 参数设置")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
         self._on_save = on_save
+        self._get_snapshot = get_snapshot
         self._cfg = AppConfig(**cfg.__dict__)
 
         self._unit_var = tk.StringVar(value="dB/Vrms")
@@ -173,7 +311,7 @@ class SettingsDialog(tk.Toplevel):
         ttk.Entry(container, textvariable=self._df_comp_var, width=18).grid(
             row=row, column=1, sticky="ew", pady=4
         )
-        ttk.Label(container, text="入耳塞 -6.0 / 头戴 0", font=(FONT_UI, 8)).grid(
+        ttk.Label(container, text="入耳塞 -8.5 / 头戴 0", font=(FONT_UI, 8)).grid(
             row=row, column=2, sticky="w", padx=(6, 0)
         )
 
@@ -184,9 +322,12 @@ class SettingsDialog(tk.Toplevel):
         ttk.Entry(container, textvariable=self._offset_var, width=18).grid(
             row=row, column=1, sticky="ew", pady=4
         )
-        ttk.Label(container, text="个人听感微调 0.0", font=(FONT_UI, 8)).grid(
-            row=row, column=2, sticky="w", padx=(6, 0)
-        )
+        ttk.Button(
+            container,
+            text="无仪器校准助手...",
+            command=self._open_calib_wizard,
+            width=15,
+        ).grid(row=row, column=2, sticky="w", padx=(6, 0), pady=2)
 
         row += 1
         ttk.Label(container, text="瞬时高音量预警阈值 (dB):", font=(FONT_UI, 9)).grid(
@@ -375,6 +516,18 @@ class SettingsDialog(tk.Toplevel):
             self._sens_var.set(f"{KASIER_SENS_DB_PER_V:.2f}")
         self._df_comp_var.set(f"{DEFAULT_IEM_DF_COMP_DB:.2f}")
         self._offset_var.set("0.00")
+
+    def _open_calib_wizard(self) -> None:
+        try:
+            cur_off = float(self._offset_var.get())
+        except ValueError:
+            cur_off = 0.0
+        CalibrationWizardDialog(
+            self,
+            get_snapshot=self._get_snapshot,
+            current_offset_db=cur_off,
+            on_apply_offset=lambda val: self._offset_var.set(f"{val:.2f}"),
+        )
 
     def _save(self) -> None:
         try:
@@ -800,7 +953,12 @@ class EarGuardApp:
         ).pack(fill="x", padx=18, pady=(8, 12))
 
     def _open_settings(self) -> None:
-        SettingsDialog(self.root, self.engine.get_config(), self._apply_new_config)
+        SettingsDialog(
+            self.root,
+            self.engine.get_config(),
+            self._apply_new_config,
+            get_snapshot=self.engine.snapshot,
+        )
 
     def _apply_new_config(self, new_cfg: AppConfig) -> None:
         self.cfg = new_cfg

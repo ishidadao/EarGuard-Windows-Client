@@ -12,12 +12,14 @@ from earguard.acoustics import (
     AWeightedMeter,
     combine_energy_db,
     dbfs_sine_ref,
+    duty_cycle_energy_average_db,
     energy_average_db,
     estimate_spl,
     niosh_dose_increment_pct,
     who_dose_from_niosh_pct,
     who_dose_increment_pct,
 )
+from earguard.audio import estimate_dbfs_a_from_subpeaks
 from earguard.config import (
     AppConfig,
     db_per_mw_to_db_per_v,
@@ -90,7 +92,7 @@ def test_silence_returns_none() -> None:
 
 
 def test_estimate_spl_and_volume_modes() -> None:
-    # 默认入耳式耳塞启用 -6.0 dB 耦合腔 DRP -> WHO 自由/扩散场等效修正
+    # 默认入耳式耳塞启用 -8.5 dB 耦合腔 DRP -> WHO 自由场 + 真人硅胶耳套顺性修正
     cfg_default = AppConfig(
         output_preset="3.5mm 单端 低增益",
         vmax_v=1.0,
@@ -98,8 +100,8 @@ def test_estimate_spl_and_volume_modes() -> None:
         calib_offset_db=0.0,
         loopback_post_volume=False,
     )
-    assert cfg_default.iem_df_comp_db == pytest.approx(-6.0)
-    assert estimate_spl(0.0, 0.0, cfg_default, muted=False) == pytest.approx(115.0, abs=1e-6)
+    assert cfg_default.iem_df_comp_db == pytest.approx(-8.5)
+    assert estimate_spl(0.0, 0.0, cfg_default, muted=False) == pytest.approx(112.5, abs=1e-6)
 
     cfg = AppConfig(
         output_preset="3.5mm 单端 低增益",
@@ -153,9 +155,28 @@ def test_db_mw_conversion() -> None:
 
 def test_energy_average_helpers() -> None:
     assert energy_average_db([80.0, 80.0]) == pytest.approx(80.0, abs=1e-6)
+    # 1 秒 10 个 100ms 块中仅有 1 块发声 80 dB、其余 9 块静音时，真实 1s Leq 应衰减 10 dB 为 70.0 dB
+    assert duty_cycle_energy_average_db([80.0], total_blocks=10) == pytest.approx(70.0, abs=1e-6)
+    assert duty_cycle_energy_average_db([], total_blocks=10) is None
     # 两段等能量信号合并（比如 80 dB 1s + 静音等效不调用，若 80 dB 1s 与 83 dB 1s）
     combined = combine_energy_db(80.0, 1.0, 80.0, 1.0)
     assert combined == pytest.approx(80.0, abs=1e-6)
+
+
+def test_subpeak_adaptive_estimator_suppresses_speech_transients() -> None:
+    # 静音输入返回 None
+    assert estimate_dbfs_a_from_subpeaks([0.0] * 10) is None
+
+    # 平稳音乐包络 (10 帧接近 0.45): 不会触发瞬态额外惩罚
+    steady = estimate_dbfs_a_from_subpeaks([0.45] * 10)
+    assert steady is not None
+
+    # 轻声耳语中夹杂单帧 10ms 爆破音尖峰 (9 帧 0.02 + 1 帧 0.50):
+    # 旧峰值平方均值算法会给出 ~ -15.5 dBFS，新自适应包络算法应显著抑制至 -32 dBFS 以下
+    whisper_with_plosive = estimate_dbfs_a_from_subpeaks([0.02] * 9 + [0.50])
+    assert whisper_with_plosive is not None
+    assert whisper_with_plosive < -32.0
+    assert steady - whisper_with_plosive > 18.0
 
 
 def test_config_roundtrip(tmp_path: Path) -> None:

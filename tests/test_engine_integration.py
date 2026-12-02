@@ -108,10 +108,10 @@ def test_monitor_engine_end_to_end_logging(tmp_path: Path, monkeypatch) -> None:
         engine.stop()
 
     snap = engine.snapshot()
-    # 理论值: 121 + 0 + (-20) + (-10) + (-6.0 WHO扩散场修正) = 85.0 dB(A)
+    # 理论值: 121 + 0 + (-20) + (-10) + (-8.5 WHO自由场+真人耳套修正) = 82.5 dB(A)
     assert snap.listening_seconds_today >= 1
     assert snap.today_leq_dba is not None
-    assert abs(snap.today_leq_dba - 85.0) <= 0.6
+    assert abs(snap.today_leq_dba - 82.5) <= 0.6
     assert snap.niosh_dose_pct_today > 0.0
 
     today_str = datetime.now().strftime("%Y-%m-%d")
@@ -122,7 +122,7 @@ def test_monitor_engine_end_to_end_logging(tmp_path: Path, monkeypatch) -> None:
     assert len(rows) >= 1
     assert rows[0]["device"] == "扬声器 (EPZ TP35 Pro)"
     assert rows[0]["hw_volume_db"] == ""
-    assert abs(float(rows[0]["spl_leq_1s_dBA"]) - 85.0) <= 0.6
+    assert abs(float(rows[0]["spl_leq_1s_dBA"]) - 82.5) <= 0.6
 
     summary_csv = tmp_path / "summary.csv"
     assert summary_csv.exists()
@@ -175,8 +175,8 @@ def test_monitor_engine_with_tp35_hid_volume_and_auto_gain(tmp_path: Path, monke
         engine.stop()
 
     snap = engine.snapshot()
-    # 理论值: 121 + 20*log10(2.0) + (-20) + 0.0 + (-30.0) + (-6.0 WHO扩散场修正) ≈ 71.02 dB(A)
-    expected_spl = 121.0 + 20.0 * math.log10(2.0) - 20.0 - 30.0 - 6.0
+    # 理论值: 121 + 20*log10(2.0) + (-20) + 0.0 + (-30.0) + (-8.5 WHO自由场+真人耳套修正) ≈ 68.52 dB(A)
+    expected_spl = 121.0 + 20.0 * math.log10(2.0) - 20.0 - 30.0 - 8.5
     assert snap.hw_hid_active is True
     assert snap.hw_gain_synced is True
     assert snap.output_preset == "3.5mm 单端 高增益"
@@ -246,7 +246,7 @@ def test_monitor_engine_holds_last_hid_volume_on_transient_drop(tmp_path: Path, 
         engine.stop()
 
     snap = engine.snapshot()
-    expected_spl = 121.0 + 20.0 * math.log10(2.0) - 20.0 - 32.0 - 6.0  # ~69.02 dB(A)
+    expected_spl = 121.0 + 20.0 * math.log10(2.0) - 20.0 - 32.0 - 8.5  # ~66.52 dB(A)
     assert snap.today_lmax_dba is not None
     assert snap.today_lmax_dba < 72.0
     assert abs((snap.today_leq_dba or 0.0) - expected_spl) <= 0.6

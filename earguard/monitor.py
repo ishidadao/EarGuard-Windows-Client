@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
+import math
 import queue
 import threading
 import time
@@ -16,6 +17,7 @@ from .acoustics import (
     AWeightedMeter,
     combine_energy_db,
     dbfs_sine_ref,
+    duty_cycle_energy_average_db,
     energy_average_db,
     estimate_spl,
     niosh_dose_increment_pct,
@@ -183,6 +185,13 @@ class MonitorEngine:
 
         sec_spl_values: list[float] = []
         sec_dbfs_values: list[float] = []
+        sec_total_blocks = 0
+
+        # 实时表头采用类声级计时间计权能量平滑 (τ ≈ 0.5s)，消除 100ms 瞬态跳字虚高感，同时在停播 400ms 内迅速归零
+        _DISPLAY_EMA_ALPHA = 0.18
+        ema_spl_lin = 0.0
+        ema_dbfs_lin = 0.0
+        silent_block_streak = 0
 
         window_1min: Deque[tuple[float, float]] = deque()
         high_level_streak_s = 0
@@ -275,6 +284,49 @@ class MonitorEngine:
             else:
                 eff_preset, eff_vmax, gain_synced = cfg.output_preset, cfg.vmax_v, False
 
+            def _ingest_block_level(dbfs_val: Optional[float], spl_val: Optional[float]) -> None:
+                nonlocal last_audio_ts, last_non_silent_loopback_mono
+                nonlocal current_dbfs_a, current_spl_dba
+                nonlocal sec_total_blocks, ema_spl_lin, ema_dbfs_lin, silent_block_streak
+
+                last_audio_ts = time.monotonic()
+                sec_total_blocks += 1
+
+                if dbfs_val is not None and dbfs_val >= -65.0:
+                    last_non_silent_loopback_mono = last_audio_ts
+
+                if (
+                    dbfs_val is not None
+                    and spl_val is not None
+                    and not effective_muted
+                    and not hid_waiting_first_read
+                ):
+                    sec_dbfs_values.append(dbfs_val)
+                    sec_spl_values.append(spl_val)
+                    silent_block_streak = 0
+                    lin_spl = 10.0 ** (spl_val / 10.0)
+                    lin_dbfs = 10.0 ** (dbfs_val / 10.0)
+                    if ema_spl_lin <= 0.0:
+                        ema_spl_lin = lin_spl
+                        ema_dbfs_lin = lin_dbfs
+                    else:
+                        ema_spl_lin = (1.0 - _DISPLAY_EMA_ALPHA) * ema_spl_lin + _DISPLAY_EMA_ALPHA * lin_spl
+                        ema_dbfs_lin = (1.0 - _DISPLAY_EMA_ALPHA) * ema_dbfs_lin + _DISPLAY_EMA_ALPHA * lin_dbfs
+                    current_spl_dba = 10.0 * math.log10(max(ema_spl_lin, 1e-12))
+                    current_dbfs_a = 10.0 * math.log10(max(ema_dbfs_lin, 1e-16))
+                else:
+                    silent_block_streak += 1
+                    if silent_block_streak >= 4 or effective_muted or hid_waiting_first_read:
+                        ema_spl_lin = 0.0
+                        ema_dbfs_lin = 0.0
+                        current_spl_dba = None
+                        current_dbfs_a = None
+                    elif ema_spl_lin > 0.0:
+                        ema_spl_lin *= (1.0 - _DISPLAY_EMA_ALPHA)
+                        ema_dbfs_lin *= (1.0 - _DISPLAY_EMA_ALPHA)
+                        current_spl_dba = 10.0 * math.log10(max(ema_spl_lin, 1e-12))
+                        current_dbfs_a = 10.0 * math.log10(max(ema_dbfs_lin, 1e-16))
+
             for blk in drained_blocks:
                 if blk.has_meter_mode:
                     dbfs = blk.precomputed_dbfs_a
@@ -290,14 +342,7 @@ class MonitorEngine:
                             vmax_override=eff_vmax,
                         )
                     )
-                    last_audio_ts = time.monotonic()
-                    current_dbfs_a = dbfs
-                    current_spl_dba = spl
-                    if dbfs is not None and dbfs >= -65.0:
-                        last_non_silent_loopback_mono = last_audio_ts
-                    if dbfs is not None and spl is not None and not effective_muted:
-                        sec_dbfs_values.append(dbfs)
-                        sec_spl_values.append(spl)
+                    _ingest_block_level(dbfs, spl)
                     continue
 
                 if (
@@ -336,20 +381,12 @@ class MonitorEngine:
                             vmax_override=eff_vmax,
                         )
                     )
-
-                    last_audio_ts = time.monotonic()
-                    current_dbfs_a = dbfs
-                    current_spl_dba = spl
-
-                    if dbfs is not None and dbfs >= -65.0:
-                        last_non_silent_loopback_mono = last_audio_ts
-
-                    if dbfs is not None and spl is not None and not effective_muted:
-                        sec_dbfs_values.append(dbfs)
-                        sec_spl_values.append(spl)
+                    _ingest_block_level(dbfs, spl)
 
             now_mono = time.monotonic()
             if now_mono - last_audio_ts > 0.35 or effective_muted:
+                ema_spl_lin = 0.0
+                ema_dbfs_lin = 0.0
                 current_dbfs_a = None
                 current_spl_dba = None
 
@@ -414,12 +451,13 @@ class MonitorEngine:
                 while window_1min and (now_mono - window_1min[0][0]) > 60.0:
                     window_1min.popleft()
 
-                leq_1s = energy_average_db(sec_spl_values)
+                leq_1s = duty_cycle_energy_average_db(sec_spl_values, sec_total_blocks)
                 lmax_1s = max(sec_spl_values) if sec_spl_values else None
-                dbfs_1s = energy_average_db(sec_dbfs_values)
+                dbfs_1s = duty_cycle_energy_average_db(sec_dbfs_values, sec_total_blocks)
 
                 sec_spl_values.clear()
                 sec_dbfs_values.clear()
+                sec_total_blocks = 0
 
                 used_exclusive_this_sec = False
                 if leq_1s is None and excl_state.playing and excl_spl is not None and not hw_muted:
