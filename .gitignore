@@ -1,0 +1,22 @@
+# Byte-compiled / caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# PyInstaller build outputs
+build/
+dist/
+*.exe
+*.spec
+
+# User local configuration & telemetry logs (contains personal tokens & usage history)
+config.json
+logs/
+tools/tp35_probe_report_*.txt
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
